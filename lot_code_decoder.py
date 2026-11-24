@@ -10,6 +10,7 @@ import calendar
 
 # ---------------------------------------------------------------------------
 # Brand → Manufacturer mapping
+# Dictionary to map the brands to the manufacturers 
 # ---------------------------------------------------------------------------
 BRAND_TO_MANUFACTURER = {
     # P&G brands
@@ -40,7 +41,8 @@ BRAND_TO_MANUFACTURER = {
 }
 
 # ---------------------------------------------------------------------------
-# P&G plant identifiers 
+# P&G plant identifiers (longer codes checked first to avoid partial matches)
+# Simple Dictionary composed of tuples that can be expanded with more plants
 # ---------------------------------------------------------------------------
 PG_PLANTS = [
     ("U019", "Oxnard"),
@@ -52,6 +54,7 @@ PG_PLANTS = [
     ("XX",   "Oxnard"),
     ("BE",   "Box Elder"),
     ("GB",   "Green Bay"),
+    ("X",    "Oxnard"),
     ("C",    "Cape Girardeau"),
     ("M",    "Mehoopany"),
     ("A",    "Albany"),
@@ -59,6 +62,7 @@ PG_PLANTS = [
 
 # ---------------------------------------------------------------------------
 # Georgia Pacific plant identifiers
+# Simple dictionary with plants matched to identifiers for GP
 # ---------------------------------------------------------------------------
 GP_PLANTS = {
     "PAL": "Palatka",
@@ -67,7 +71,7 @@ GP_PLANTS = {
     "NAH": "Naheola",
     "PLT": "Plattsburgh",
     "PTH": "Port Hudson",
-    "COP": "COP (Unknown)",
+    "COP": "COP",
     "GB":  "Green Bay",
     "HAL": "Halsey",
     "WAU": "Wauna",
@@ -75,15 +79,18 @@ GP_PLANTS = {
 }
 
 # ---------------------------------------------------------------------------
-# Kimberly Clark plant identifiers 
+# Kimberly Clark plant identifiers (longer codes checked first to avoid partial matches)
+# Simple Dictionary composed of tuples that can be expanded with more plants
 # ---------------------------------------------------------------------------
 KC_PLANTS = [
     ("MO", "Mobile"),
     ("MT", "Marinette"),
+    ("CE", "Chester"),
     ("C",  "Chester"),
     ("H",  "Canada"),
     ("R",  "Mexico"),
     ("BI", "Beach Island"),
+    ("BA", "Mexico"),
     ("B",  "Beach Island"),
     ("J",  "Jenks"),
 ]
@@ -117,38 +124,45 @@ def _age_string(produced: datetime, reference: datetime) -> str:
 # ---------------------------------------------------------------------------
 # P&G decoder, takes in the lot code and the reference date
 # ---------------------------------------------------------------------------
-
 def decode_pg(lot_code: str, reference_date: datetime) -> dict:
     code = lot_code.strip()
 
     if len(code) < 4:
-        raise ValueError("Unknown")
+        raise ValueError(f"P&G lot code too short: '{lot_code}'")
 
     # Year: first digit
     year_digit = code[0]
     if not year_digit.isdigit():
-        raise ValueError("Unknown")
-    year = 2020 + int(year_digit)
+        raise ValueError(f"Expected digit for year, got '{year_digit}'")
+    year = 2020 + int(year_digit)  # 4→2024, 5→2025, etc.
 
     # Julian date: next 3 digits
     julian_str = code[1:4]
     if not julian_str.isdigit():
-        raise ValueError("Unknown")
+        raise ValueError(f"Expected 3-digit Julian date, got '{julian_str}'")
     julian_day = int(julian_str)
     produced = datetime(year, 1, 1) + timedelta(days=julian_day - 1)
 
+    # Plant: remaining characters — skip any leading non-letter characters
+    # (e.g. an extra digit between the date and the plant code) before
+    # matching identifiers.
+    # Try the raw remainder first so numeric identifiers like "4555" can
+    # match before the leading digits are stripped away.
     remainder = code[4:]
     letter_match = re.match(r'^[^A-Za-z]*([A-Za-z].*)$', remainder)
     plant_source = letter_match.group(1) if letter_match else remainder
 
     plant = None
-    for identifier, plant_name in PG_PLANTS:
-        if plant_source.startswith(identifier):
-            plant = plant_name
+    for source in (remainder, plant_source):
+        for identifier, plant_name in PG_PLANTS:
+            if source.startswith(identifier):
+                plant = plant_name
+                break
+        if plant:
             break
 
     if plant is None:
-        raise ValueError("Unknown")
+        raise ValueError(f"Unknown P&G plant identifier: '{plant_source}' in code '{lot_code}'")
     
     _check_date_plausibility(produced, reference_date, lot_code)
 
@@ -170,16 +184,13 @@ def decode_gp(lot_code: str, reference_date: datetime) -> dict:
     code = lot_code.replace(" ", "")
 
     if len(code) < 6:
-        raise ValueError("Unknown")
+        raise ValueError(f"GP lot code too short: '{lot_code}'")
 
     # Date: first 6 digits — MMDDYY
     date_str = code[:6]
     if not date_str.isdigit():
-        raise ValueError("Unknown")
-    try:
-        produced = datetime.strptime(date_str, "%m%d%y")
-    except ValueError:
-        raise ValueError("Unknown")
+        raise ValueError(f"Expected 6-digit date (MMDDYY), got '{date_str}'")
+    produced = datetime.strptime(date_str, "%m%d%y")
 
     # Plant: next 2–3 letters
     remainder = code[6:].upper()
@@ -192,7 +203,7 @@ def decode_gp(lot_code: str, reference_date: datetime) -> dict:
             break
 
     if plant is None:
-        raise ValueError("Unknown")
+        raise ValueError(f"Unknown Georgia Pacific plant identifier: '{remainder[:3]}' in code '{lot_code}'")
 
     _check_date_plausibility(produced, reference_date, lot_code)
 
@@ -217,7 +228,7 @@ def decode_kc(lot_code: str, reference_date: datetime) -> dict:
 
     match = re.match(r'^([A-Za-z]+)(.*)$', code)
     if not match:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not find plant letter(s) in Kimberly-Clark code: '{lot_code}'")
 
     letters, remainder = match.groups()
 
@@ -230,12 +241,12 @@ def decode_kc(lot_code: str, reference_date: datetime) -> dict:
             break
 
     if plant is None:
-        raise ValueError("Unknown")
+        raise ValueError(f"Unknown Kimberly-Clark plant letters: '{letters}'")
     if letters != matched_identifier:
-        raise ValueError("Unknown")
+        raise ValueError(f"Unexpected characters after plant code '{matched_identifier}' in Kimberly-Clark code: '{lot_code}'")
 
     if len(remainder) < 4:
-        raise ValueError("Unknown")
+        raise ValueError(f"Kimberly-Clark date portion too short: '{remainder}'")
 
     if remainder[0] in ("2", "3"):
         year_str = remainder[0:2]
@@ -247,11 +258,11 @@ def decode_kc(lot_code: str, reference_date: datetime) -> dict:
         julian_str = remainder[1:4]
 
     if not julian_str.isdigit() or len(julian_str) != 3:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not parse Julian date from Kimberly-Clark code: '{remainder}'")
 
     julian_day = int(julian_str)
     if not (1 <= julian_day <= 366):
-        raise ValueError("Unknown")
+        raise ValueError(f"Invalid Julian day '{julian_str}' in Kimberly-Clark code: '{lot_code}'")
     produced = datetime(year, 1, 1) + timedelta(days=julian_day - 1)
 
     _check_date_plausibility(produced, reference_date, lot_code)
@@ -267,31 +278,28 @@ def decode_kc(lot_code: str, reference_date: datetime) -> dict:
 def _decode_kc_mexico(code: str, reference_date: datetime) -> dict:
     match = re.match(r'^([A-Za-z]+)', code)
     if not match:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not find plant letter in Kimberly-Clark code: '{code}'")
 
     letters = match.group(1)
     plant = None
-    matched_identifier = None
     for identifier, plant_name in KC_PLANTS:
         if letters.startswith(identifier):
             plant = plant_name
-            matched_identifier = identifier
             break
-
     if plant is None:
-        raise ValueError("Unknown")
-    if letters != matched_identifier:
-        raise ValueError("Unknown")
+        plant = f"Unknown ('{letters}')"
 
+    # Date: pulls out the DD/MM/YY chunk wherever it sits in the string
     date_match = re.search(r'(\d{1,2})/(\d{1,2})/(\d{2})', code)
     if not date_match:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not find a date in Kimberly-Clark Mexico code: '{code}'")
 
     day, month, year = date_match.groups()
     try:
         produced = datetime.strptime(f"{day}/{month}/{year}", "%d/%m/%y")
     except ValueError:
-        raise ValueError("Unknown")
+        
+        raise ValueError(f"Invalid date '{date_match.group(0)}' in code: '{code}'")
 
     _check_date_plausibility(produced, reference_date, code)
 
@@ -330,6 +338,7 @@ def get_pl_manufacturer(lot_code: str) -> str | None:
 
      # Sofidel: digits, periods, spaces, colons, optionally ending in a
     # single trailing letter+digits batch/line code (e.g. "S1883", "S1884")
+    # — confirmed as a legitimate suffix on real Sofidel codes, not a typo.
     if re.fullmatch(r'[\d.\s:]+(?:\s?[A-Za-z]\d{2,4})?', code):
         return "Sofidel"
 
@@ -360,24 +369,26 @@ def decode_pl(lot_code: str, reference_date: datetime) -> dict:
     elif pl_manufacturer == "Sofidel":
         return decode_time_sofidel(lot_code, reference_date)
     else:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not identify private label manufacturer for code: '{lot_code}'")
 
 
 def decode_time_kruger(lot_code: str, reference_date: datetime) -> dict:
     code = lot_code.strip().replace(" ", "")
 
+    # Try a recognizable 4-digit year (20XX) first, so a fully-written year
+    # like "2026" isn't truncated to just its first two digits ("20").
     match = re.match(r'^(SHMD|EMD|MMD)(\d{3})((?:20\d{2})|\d{2})', code)
     if not match:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not parse Kruger lot code: '{lot_code}'")
 
     plant, julian_str, year_str = match.groups()
     julian_day = int(julian_str)
     year = int(year_str) if len(year_str) == 4 else 2000 + int(year_str)
 
     if not (1 <= julian_day <= 366):
-        raise ValueError("Unknown")
+        raise ValueError(f"Invalid Julian day '{julian_str}' in Kruger code: '{lot_code}'")
     if not (2020 <= year <= 2030):
-        raise ValueError("Unknown")
+        raise ValueError(f"Implausible year '{year_str}' in Kruger code: '{lot_code}'")
 
     produced = datetime(year, 1, 1) + timedelta(days=julian_day - 1)
 
@@ -392,19 +403,24 @@ def decode_time_kruger(lot_code: str, reference_date: datetime) -> dict:
 
 def decode_time_first_quality(lot_code: str, reference_date: datetime) -> dict:
     code = lot_code.strip()
+
+    # Try a recognizable 4-digit year (20XX) first, so a fully-written year
+    # like "2026" isn't truncated to just its first two digits ("20"). Falls
+    # back to a plain 2-digit year — this also protects against run-together
+    # trailing digits (e.g. "...DEC252222") being misread as part of the year.
     date_match = re.search(r'(\d{2})\s?([A-Za-z]{3})\s?((?:20\d{2})|\d{2})', code)
     if not date_match:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not find a date in First Quality code: '{lot_code}'")
 
     day, month_abbr, year_str = date_match.groups()
     monthIdx = MONTHS_ABBR.index(month_abbr.upper()) if month_abbr.upper() in MONTHS_ABBR else -1
     if monthIdx == -1:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not parse date '{day}{month_abbr}{year_str}' in First Quality code: '{lot_code}'")
 
     year = int(year_str) if len(year_str) == 4 else 2000 + int(year_str)
     produced = datetime(year, monthIdx + 1, int(day))
     if produced.day != int(day):
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not parse date in First Quality code: '{lot_code}'")
 
     _check_date_plausibility(produced, reference_date, lot_code)
 
@@ -420,21 +436,21 @@ def decode_time_clearwater(lot_code: str, reference_date: datetime) -> dict:
 
     date_match = re.search(r'(\d{1,2})/(\d{1,2})/(\d{2})', code)
     if not date_match:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not find a date in Clearwater code: '{lot_code}'")
 
     month, day, year = date_match.groups()
     month_int, day_int = int(month), int(day)
 
     if not (1 <= month_int <= 12):
-        raise ValueError("Unknown")
+        raise ValueError(f"Invalid month '{month}' in Clearwater code: '{lot_code}'")
     if not (1 <= day_int <= 31):
-        raise ValueError("Unknown")
+        raise ValueError(f"Invalid day '{day}' in Clearwater code: '{lot_code}'")
 
     date_str = f"{month}/{day}/{year}"
     try:
         produced = datetime.strptime(date_str, "%m/%d/%y")
     except ValueError:
-        raise ValueError("Unknown")
+        raise ValueError(f"Invalid date '{date_str}' in Clearwater code: '{lot_code}'")
 
     _check_date_plausibility(produced, reference_date, lot_code)
 
@@ -450,12 +466,12 @@ def decode_time_irving(lot_code: str, reference_date: datetime) -> dict:
 
     match = re.fullmatch(r'(\d+)([A-Za-z])', code)
     if not match:
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not parse Irving lot code: '{lot_code}'")
 
     digits, letter = match.groups()
 
     if len(digits) < 5:
-        raise ValueError("Unknown")
+        raise ValueError(f"Irving lot code too short: '{lot_code}'")
 
     # digit 1: year digit
     # digits 2-4: 3-digit Julian day
@@ -463,13 +479,13 @@ def decode_time_irving(lot_code: str, reference_date: datetime) -> dict:
     julian_str = digits[2:5]
 
     if not year_digit.isdigit() or not julian_str.isdigit():
-        raise ValueError("Unknown")
+        raise ValueError(f"Could not parse date from Irving code: '{lot_code}'")
 
     year = 2020 + int(year_digit)
     julian_day = int(julian_str)
 
     if not (1 <= julian_day <= 366):
-        raise ValueError("Unknown")
+        raise ValueError(f"Invalid Julian day '{julian_str}' in Irving code: '{lot_code}'")
 
     produced = datetime(year, 1, 1) + timedelta(days=julian_day - 1)
 
@@ -486,7 +502,7 @@ def decode_time_sofidel(lot_code: str, reference_date: datetime) -> dict:
     digits = re.sub(r'[^0-9]', '', lot_code.strip())
 
     if len(digits) < 9:
-        raise ValueError("Unknown")
+        raise ValueError(f"Sofidel lot code too short: '{lot_code}'")
 
     # digits 4-5: day
     # digits 6-7: month
@@ -496,10 +512,10 @@ def decode_time_sofidel(lot_code: str, reference_date: datetime) -> dict:
     year = 2020 + int(digits[8])
 
     if not (1 <= month <= 12):
-        raise ValueError("Unknown")
+        raise ValueError(f"Invalid month '{month}' in Sofidel code: '{lot_code}'")
     max_day = calendar.monthrange(year, month)[1]
     if not (1 <= day <= max_day):
-        raise ValueError("Unknown")
+        raise ValueError(f"Invalid day '{day}' for month {month} in Sofidel code: '{lot_code}'")
 
     produced = datetime(year, month, day)
 
@@ -513,9 +529,18 @@ def decode_time_sofidel(lot_code: str, reference_date: datetime) -> dict:
     }
 
 def _check_date_plausibility(produced: datetime, reference_date: datetime, lot_code: str, max_days_future: int = 0) -> None:
+    """Raise if the decoded production date is in the future relative to
+    the reference date. Catches cases where a code got misidentified as the
+    wrong manufacturer and still produced a valid-looking but nonsensical
+    date."""
     age_days = (reference_date - produced).days
     if age_days < -max_days_future:
-        raise ValueError("Unknown")
+        raise ValueError(
+            f"Decoded date {produced.strftime('%B %d, %Y')} is in the future "
+            f"relative to the reference date "
+            f"({reference_date.strftime('%B %d, %Y')}) — likely a "
+            f"misidentified manufacturer or corrupted code: '{lot_code}'"
+        )
 
 # ---------------------------------------------------------------------------
 # Main public interface
@@ -529,12 +554,17 @@ def decode(brand: str, reference_date_str: str, lot_code: str) -> dict:
             f"Invalid reference date '{reference_date_str}'. Use MM/DD/YYYY format."
         )
 
+    # Private label codes identify their own manufacturer from the code itself,
+    # so they skip the normal BRAND_TO_MANUFACTURER lookup.
     if brand.strip().lower() == "private label":
         return decode_pl(lot_code, reference_date)
 
     manufacturer = get_manufacturer(brand)
     if manufacturer is None:
-        raise ValueError("Unknown")
+        raise ValueError(
+            f"Unknown brand '{brand}'. Add it to BRAND_TO_MANUFACTURER or "
+            "specify the manufacturer directly."
+        )
 
     if manufacturer == "P&G":
         return decode_pg(lot_code, reference_date)
@@ -543,7 +573,7 @@ def decode(brand: str, reference_date_str: str, lot_code: str) -> dict:
     elif manufacturer == "Kimberly-Clark":
         return decode_kc(lot_code, reference_date)
     else:
-        raise ValueError("Unknown")
+        raise ValueError(f"No decoder implemented for manufacturer '{manufacturer}'")
 
 def print_result(result: dict) -> None:
     print("-" * 40)
