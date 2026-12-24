@@ -97,12 +97,14 @@ Example: `RA LHA 23/11/25`
 **Known Kimberly-Clark plant codes:**
 | Code | Plant |
 |---|---|
+| `NM` | New Milford |
 | `MO` | Mobile |
 | `MT` | Marinette |
 | `C` | Chester |
 | `H` | Canada |
 | `R` | Mexico |
 | `B` | Beach Island |
+| `JE` | Jenks |
 | `J` | Jenks |
 
 **Known Kimberly-Clark brands:**

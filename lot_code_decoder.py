@@ -83,6 +83,7 @@ GP_PLANTS = {
 # Simple Dictionary composed of tuples that can be expanded with more plants
 # ---------------------------------------------------------------------------
 KC_PLANTS = [
+    ("NM", "New Milford"),
     ("MO", "Mobile"),
     ("MT", "Marinette"),
     ("CE", "Chester"),
@@ -92,6 +93,7 @@ KC_PLANTS = [
     ("BI", "Beach Island"),
     ("BA", "Mexico"),
     ("B",  "Beach Island"),
+    ("JE", "Jenks"),
     ("J",  "Jenks"),
 ]
     
@@ -148,7 +150,8 @@ def decode_pg(lot_code: str, reference_date: datetime) -> dict:
     # matching identifiers.
     # Try the raw remainder first so numeric identifiers like "4555" can
     # match before the leading digits are stripped away.
-    remainder = code[4:]
+    # Ignore whitespace between groups (e.g. "6246 455500 1855").
+    remainder = re.sub(r'\s+', '', code[4:])
     letter_match = re.match(r'^[^A-Za-z]*([A-Za-z].*)$', remainder)
     plant_source = letter_match.group(1) if letter_match else remainder
 
@@ -317,11 +320,24 @@ def _decode_kc_mexico(code: str, reference_date: datetime) -> dict:
 
 CLEARWATER_PLANTS = ("LE BRT", "SH BHT", "SH HHT", "EL BRT", "LV BRT")
 
+class NotALotCode(ValueError):
+    """The code can't be a lot code we know, and no typo fix would make it
+    one, so it fails without trying look-alike swaps or the AI."""
+
+
+# A plain printed date, optionally with a time: "12.20.25 09:35",
+# "12/20/25", "12-20-2025 9:35:08". Some store brands print this instead
+# of a lot code. It isn't a private-label format we know (real Sofidel
+# codes are a longer run of digits with the date in the middle), and
+# reading it as Sofidel gives a wrong date (12.20.25 came out as 2023).
+_PRINTED_DATE = re.compile(r'\d{1,2}([./-])\d{1,2}\1\d{2}(?:\d{2})?(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?')
+
+
 def get_pl_manufacturer(lot_code: str) -> str | None:
     code = lot_code.strip()
 
-    # Kruger: starts with SHMD, EMD, or MMD
-    if code.startswith(("SHMD", "EMD", "MMD")):
+    # Kruger: starts with SHMD, SLMD, EMD, or MMD
+    if code.startswith(("SHMD", "SLMD", "EMD", "MMD")):
         return "Kruger"
 
     # First Quality: starts with LH or AN
@@ -332,8 +348,9 @@ def get_pl_manufacturer(lot_code: str) -> str | None:
     if code.startswith(CLEARWATER_PLANTS):
         return "Clearwater"
 
-    # Irving: all digits with exactly one trailing letter
-    if re.fullmatch(r'\d+[A-Za-z]', code):
+    # Irving: no letters except exactly one trailing letter; anything else
+    # (digits, spaces, colons, semicolons, periods, ...) is allowed before it
+    if re.fullmatch(r'[^A-Za-z]+[A-Za-z]', code):
         return "Irving"
 
      # Sofidel: digits, periods, spaces, colons, optionally ending in a
@@ -354,6 +371,10 @@ def get_pl_manufacturer(lot_code: str) -> str | None:
 # ---------------------------------------------------------------------------
 
 def decode_pl(lot_code: str, reference_date: datetime) -> dict:
+    if _PRINTED_DATE.fullmatch(lot_code.strip()):
+        raise NotALotCode(
+            f"'{lot_code}' looks like a printed date and time, not a private-label lot code "
+            "format we know. Check the photo for the real lot code.")
     pl_manufacturer = get_pl_manufacturer(lot_code)
 
     if pl_manufacturer == "Georgia Pacific":
@@ -377,7 +398,7 @@ def decode_time_kruger(lot_code: str, reference_date: datetime) -> dict:
 
     # Try a recognizable 4-digit year (20XX) first, so a fully-written year
     # like "2026" isn't truncated to just its first two digits ("20").
-    match = re.match(r'^(SHMD|EMD|MMD)(\d{3})((?:20\d{2})|\d{2})', code)
+    match = re.match(r'^(SHMD|SLMD|EMD|MMD)(\d{3})((?:20\d{2})|\d{2})', code)
     if not match:
         raise ValueError(f"Could not parse Kruger lot code: '{lot_code}'")
 
@@ -461,78 +482,49 @@ def decode_time_clearwater(lot_code: str, reference_date: datetime) -> dict:
         "age": _age_string(produced, reference_date),
     }
 
-def decode_time_irving(lot_code: str, reference_date: datetime) -> dict:
-    code = lot_code.strip()
-
-    match = re.fullmatch(r'(\d+)([A-Za-z])', code)
-    if not match:
-        raise ValueError(f"Could not parse Irving lot code: '{lot_code}'")
-
-    digits, letter = match.groups()
-
-    if len(digits) < 5:
-        raise ValueError(f"Irving lot code too short: '{lot_code}'")
-
-    # digit 1: year digit
-    # digits 2-4: 3-digit Julian day
-    year_digit = digits[1]
-    julian_str = digits[2:5]
-
-    if not year_digit.isdigit() or not julian_str.isdigit():
-        raise ValueError(f"Could not parse date from Irving code: '{lot_code}'")
-
-    year = 2020 + int(year_digit)
-    julian_day = int(julian_str)
-
-    if not (1 <= julian_day <= 366):
-        raise ValueError(f"Invalid Julian day '{julian_str}' in Irving code: '{lot_code}'")
-
-    produced = datetime(year, 1, 1) + timedelta(days=julian_day - 1)
-
-    _check_date_plausibility(produced, reference_date, lot_code)
-
-    return {
-        "manufacturer": "Irving",
-        "lot_code": lot_code,
-        "date_produced": produced.strftime("%B %d, %Y"),
-        "age": _age_string(produced, reference_date),
-    }
-
-def decode_time_sofidel(lot_code: str, reference_date: datetime) -> dict:
+def _decode_ddmmy_digits(lot_code: str, reference_date: datetime, manufacturer: str) -> dict:
+    """Shared Sofidel/Irving date decoding. Ignores every non-digit character,
+    then reads (1-indexed) digits 5-6 = day, 7-8 = month, 9 = year digit."""
     digits = re.sub(r'[^0-9]', '', lot_code.strip())
 
     if len(digits) < 9:
-        raise ValueError(f"Sofidel lot code too short: '{lot_code}'")
+        raise ValueError(f"{manufacturer} lot code too short: '{lot_code}'")
 
-    # digits 4-5: day
-    # digits 6-7: month
-    # digit 8: year digit
     day = int(digits[4:6])
     month = int(digits[6:8])
     year = 2020 + int(digits[8])
 
     if not (1 <= month <= 12):
-        raise ValueError(f"Invalid month '{month}' in Sofidel code: '{lot_code}'")
+        raise ValueError(f"Invalid month '{month}' in {manufacturer} code: '{lot_code}'")
     max_day = calendar.monthrange(year, month)[1]
     if not (1 <= day <= max_day):
-        raise ValueError(f"Invalid day '{day}' for month {month} in Sofidel code: '{lot_code}'")
+        raise ValueError(f"Invalid day '{day}' for month {month} in {manufacturer} code: '{lot_code}'")
 
     produced = datetime(year, month, day)
 
     _check_date_plausibility(produced, reference_date, lot_code)
 
     return {
-        "manufacturer": "Sofidel",
+        "manufacturer": manufacturer,
         "lot_code": lot_code,
         "date_produced": produced.strftime("%B %d, %Y"),
         "age": _age_string(produced, reference_date),
     }
 
+def decode_time_irving(lot_code: str, reference_date: datetime) -> dict:
+    # Same date layout as Sofidel; the only difference is the trailing letter.
+    if not re.search(r'[A-Za-z]$', lot_code.strip()):
+        raise ValueError(f"Irving lot code must end in a letter: '{lot_code}'")
+    return _decode_ddmmy_digits(lot_code, reference_date, "Irving")
+
+def decode_time_sofidel(lot_code: str, reference_date: datetime) -> dict:
+    return _decode_ddmmy_digits(lot_code, reference_date, "Sofidel")
+
 def _check_date_plausibility(produced: datetime, reference_date: datetime, lot_code: str, max_days_future: int = 0) -> None:
     """Raise if the decoded production date is in the future relative to
     the reference date. Catches cases where a code got misidentified as the
     wrong manufacturer and still produced a valid-looking but nonsensical
-    date."""
+    date. (No limit on how old a product can be.)"""
     age_days = (reference_date - produced).days
     if age_days < -max_days_future:
         raise ValueError(
