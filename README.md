@@ -98,9 +98,11 @@ Example: `RA LHA 23/11/25`
 | Code | Plant |
 |---|---|
 | `NM` | New Milford |
+| `N` | New Milford |
 | `MO` | Mobile |
 | `MT` | Marinette |
 | `C` | Chester |
+| `HV` | Canada |
 | `H` | Canada |
 | `R` | Mexico |
 | `B` | Beach Island |

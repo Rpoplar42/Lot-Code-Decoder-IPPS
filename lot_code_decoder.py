@@ -84,10 +84,12 @@ GP_PLANTS = {
 # ---------------------------------------------------------------------------
 KC_PLANTS = [
     ("NM", "New Milford"),
+    ("N", "New Milford"),
     ("MO", "Mobile"),
     ("MT", "Marinette"),
     ("CE", "Chester"),
     ("C",  "Chester"),
+    ("HV", "Canada"),
     ("H",  "Canada"),
     ("R",  "Mexico"),
     ("BI", "Beach Island"),
